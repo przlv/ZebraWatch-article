@@ -1,4 +1,5 @@
 LATEX ?= tectonic
+PYTHON ?= python3
 
 .PHONY: all article example dist clean
 
@@ -12,13 +13,10 @@ example:
 	mkdir -p example/build
 	cd example && $(LATEX) -o build example.tex
 
-# Zip for Overleaf: class, blank template, and docs. The sample article stays out.
-dist: 
-	rm -rf dist
-	mkdir -p dist/misis-article
-	cp misisarticle.cls article.tex README.md LICENSE dist/misis-article/
-	cd dist && zip -r misis-article.zip misis-article
-	rm -rf dist/misis-article
+# Keep relative paths to the figures and control crops in the Overleaf zip.
+dist:
+	"$(PYTHON)" -c "from pathlib import Path; Path('dist').mkdir(exist_ok=True)"
+	"$(PYTHON)" -m zipfile -c dist/misis-article.zip article.tex misisarticle.cls LICENSE figures data
 
 clean:
 	rm -rf build example/build dist

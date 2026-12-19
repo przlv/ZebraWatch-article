@@ -27,13 +27,15 @@
 
 Во вкладке [Actions](https://github.com/przlv/ZebraWatch-article/actions/workflows/build.yml) откройте успешный запуск **Build** для ветки `main`. В разделе **Artifacts** выберите `article.pdf`. Для скачивания артефакта может потребоваться вход в GitHub. Файл `example.pdf` содержит образец оформления из [шаблона Р. Н. Садекова](https://github.com/sadekovlar/misis-article-latex).
 
-Для локальной сборки выполните в корне репозитория
+Для локальной сборки [скачайте исходники и данные одним архивом](https://github.com/przlv/ZebraWatch-article/archive/refs/heads/main.zip), распакуйте его и выполните в корне репозитория
 
 ```sh
 tectonic article.tex
 ```
 
 Полученный файл — `article.pdf`. В GitHub Actions используется Tectonic 0.17.0 под Windows со шрифтами Times New Roman и Courier New.
+
+Для Overleaf команда `make dist` создаёт архив `dist/misis-article.zip` с текстом статьи, классом оформления и всеми рисунками. Выберите `article.tex` как основной файл и XeLaTeX как компилятор.
 
 ### Как проверить результаты
 
