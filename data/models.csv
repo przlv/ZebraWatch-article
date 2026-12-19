@@ -1,0 +1,9 @@
+sample,model,hits25,hits10,ms
+A,yolo26m,14,15,69
+A,yolo26x,14,15,106
+A,adapted,12,12,50
+A,ensemble,14,14,51
+B,yolo26m,11,15,117
+B,yolo26x,14,15,149
+B,adapted,14,17,55
+B,ensemble,14,17,55
