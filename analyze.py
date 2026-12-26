@@ -170,7 +170,7 @@ def check_combinations(samples):
 
 
 def check_thresholds(samples):
-    """Use only the two single-model modes for which region scores were saved."""
+    """Compare the same regions using the scores saved for individual models."""
     for name in ("A", "B"):
         rows = samples[name]
         for r in rows:
@@ -182,6 +182,16 @@ def check_thresholds(samples):
             base, tuned = ({r["id"] for r in rows if float(r[m]) >= threshold}
                            for m in ("yolo26m", "adapted"))
             require((len(base), len(tuned)) == counts["AB".index(name)], (name, threshold))
+            if name == "B" and threshold == 0.22:
+                require(base == tuned, "Same regions at 0.22 (rounded scores)")
+                at_cutoff = {r["id"] for r in rows if float(r["yolo26m"]) == threshold}
+                require(at_cutoff == {"B14", "B15", "B17"}, "Rounded scores at 0.22")
+            if name == "B" and threshold == 0.25:
+                teacher = {r["id"] for r in rows if float(r["yolo26x"]) >= threshold}
+                require(teacher - tuned == {"B05"} and tuned - teacher == {"B15"},
+                        "Equal counts but different regions at 0.25")
+                print("B at 0.25, labelling vs tuned: shared", len(teacher & tuned),
+                      "only labelling", sorted(teacher - tuned), "only tuned", sorted(tuned - teacher))
             if name == "B" and threshold in (0.10, 0.25):
                 added = {"B02", "B03"} if threshold == 0.10 else {"B14", "B15", "B17"}
                 require(tuned - base == added and base <= tuned, threshold)
@@ -282,6 +292,8 @@ def check_tracked_regions(samples):
                 and joint - base == expected, f"Tracked regions at {margin} px")
         print(f"Tracked regions at {margin} px, out of {len(controls)}:",
               len(base), "vs", len(joint), "added:", *sorted(joint - base))
+    same_track = [hits_by_mode["ensemble"][k] for k in ("B01", "B06", "B11", "B14")]
+    require(len(set.intersection(*same_track)) == 1, "One track shared by four controls")
     for mode, by_region in hits_by_mode.items():
         print(mode, "track IDs at 30 px:", {k: sorted(v) for k, v in by_region.items()})
 
@@ -324,7 +336,7 @@ def training_metrics():
 
 
 def event_counts():
-    print("III. Mode | crossings | outside | track entries incl. repeats | frames per second")
+    print("III. Mode | road occupancy episodes | outside | track entries incl. repeats | frames per second")
     base, ensemble = read_rows("events.csv")
     require(base["mode"] == "yolo26m" and ensemble["mode"] == "ensemble", "Event modes")
     require(int(base["frames"]) == int(ensemble["frames"]) > 0, "Frame counts")
