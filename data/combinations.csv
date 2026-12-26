@@ -1,0 +1,9 @@
+sample,fragments,full,hits25,hits10,ms
+A,adapted,adapted,12,12,53
+A,adapted,yolo26m,14,14,51
+A,adapted,both,14,14,73
+A,both,none,13,15,66
+B,adapted,adapted,14,17,57
+B,adapted,yolo26m,14,17,55
+B,adapted,both,14,17,76
+B,both,none,14,16,73

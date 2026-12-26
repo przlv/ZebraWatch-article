@@ -101,6 +101,74 @@ def comparisons(samples):
         print("A excluding A02:", model, f"{hits(subset)[0] / len(subset):.1%}")
 
 
+def check_inputs(samples):
+    """Compare full frames and fragments separately, before combining detections."""
+    rows = read_rows("inputs.csv")
+    expected_ids = [r["id"] for group in ("A", "B") for r in samples[group]]
+    require([r["id"] for r in rows] == expected_ids, "Input sample IDs")
+    columns = ("yolo26m_full", "yolo26m_fragments", "adapted_full", "adapted_fragments")
+    scores = {r["id"]: {k: float(r[k]) for k in columns} for r in rows}
+    for key, values in scores.items():
+        require(all(0 <= v <= 1 for v in values.values()), key)
+    expected_hits = {
+        "A": [(12, 13), (13, 15), (12, 12), (11, 12)],
+        "B": [(11, 14), (11, 13), (12, 14), (14, 16)],
+    }
+    for group, records in samples.items():
+        counts = [hits([scores[r["id"]][column] for r in records]) for column in columns]
+        require(counts == expected_hits[group], f"Single input counts in {group}")
+    for row in read_rows("scale.csv"):
+        column = {"full1280": "yolo26m_full", "t640@640": "yolo26m_fragments"}.get(row["mode"])
+        if column:
+            for r in samples["A"]:
+                key = r["id"]
+                require(scores[key][column] == float(row[key]), (key, column))
+
+    # These are independent runs. Merging boxes can move their centres.
+    for group, view, model, expected in (
+        ("A", "full", "yolo26m", ["A09", "A18"]),
+        ("B", "fragments", "adapted", ["B14", "B15", "B17"]),
+    ):
+        other = "adapted" if model == "yolo26m" else "yolo26m"
+        changed = [r["id"] for r in samples[group]
+                   if float(r[model]) >= 0.25 > float(r[other])]
+        require(changed == expected, f"Changed detections in {group}")
+        for key in changed:
+            first = scores[key][f"{model}_{view}"]
+            second = scores[key][f"{other}_{view}"]
+            require(first >= 0.25 > second, (key, view))
+            print(f"{key} {view} only: {model} {first:.2f}, {other} {second:.2f}")
+
+
+def check_combinations(samples):
+    """Keep the fragment model fixed and change only the full-frame model."""
+    modes = {("adapted", "adapted"), ("adapted", "yolo26m"),
+             ("adapted", "both"), ("both", "none")}
+    runs = {}
+    for row in read_rows("combinations.csv"):
+        group, fragments, full = row["sample"], row["fragments"], row["full"]
+        key = group, fragments, full
+        require(group in samples and (fragments, full) in modes and key not in runs, key)
+        pair = int(row["hits25"]), int(row["hits10"])
+        require(0 <= pair[0] <= pair[1] <= len(samples[group]) and int(row["ms"]) > 0, key)
+        runs[key] = pair
+    require(len(runs) == len(samples) * len(modes), "Combination runs")
+    table = {(r["sample"], r["model"]): (int(r["hits25"]), int(r["hits10"]))
+             for r in read_rows("models.csv")}
+    for group, expected in (("A", (2, 2)), ("B", (0, 0))):
+        before = runs[group, "adapted", "adapted"]
+        after = runs[group, "adapted", "yolo26m"]
+        require(before == table[group, "adapted"], f"Adapted counts in {group}")
+        require(after == table[group, "ensemble"], f"Ensemble counts in {group}")
+        require(runs[group, "adapted", "both"] == after, f"Both models on full {group}")
+        fragments_only = (13, 15) if group == "A" else (14, 16)
+        require(runs[group, "both", "none"] == fragments_only, f"Both on fragments {group}")
+        delta = tuple(b - a for a, b in zip(before, after))
+        require(delta == expected, f"Full-frame model change in {group}")
+        print(group, "adapted fragments, full frame adapted vs original at 0.25 / 0.10:",
+              before, "vs", after, "change", delta)
+
+
 def compare_without_shared_frames(samples):
     """Exclude a whole frame even if only a different part of it was used."""
     used = set()
@@ -154,13 +222,15 @@ def event_counts():
 
 def pose_cost():
     times = {row["pose"]: float(row["ms_per_frame"]) for row in read_rows("pose.csv")}
-    change("Frame time with pose estimation", times["on"], times["off"])
+    change("Separate video, outside the article. Frame time with pose estimation", times["on"], times["off"])
 
 
 if __name__ == "__main__":
     groups = check_controls()
     scale_test(groups["A"])
     comparisons(groups)
+    check_inputs(groups)
+    check_combinations(groups)
     compare_without_shared_frames(groups)
     training_metrics()
     event_counts()
