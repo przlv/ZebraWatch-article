@@ -29,6 +29,7 @@ def check_controls():
     controls = read_rows("controls.csv")
     samples = {k: [r for r in controls if r["id"].startswith(k)] for k in "AB"}
     require(len(controls) == 38, "Expected 38 samples")
+    require(len({int(r["frame"]) for r in controls}) == 38, "Expected 38 distinct frames")
     for group, n in (("A", 21), ("B", 17)):
         expected = [f"{group}{i:02}" for i in range(1, n + 1)]
         require([r["id"] for r in samples[group]] == expected, group)
@@ -100,6 +101,33 @@ def comparisons(samples):
         print("A excluding A02:", model, f"{hits(subset)[0] / len(subset):.1%}")
 
 
+def compare_without_shared_frames(samples):
+    """Exclude a whole frame even if only a different part of it was used."""
+    used = set()
+    totals = {"train": 0, "val": 0}
+    for row in read_rows("frame_usage.csv"):
+        frame, split, fragments = int(row["frame"]), row["split"], int(row["fragments"])
+        require(0 <= frame < 74070 and frame not in used, f"Frame {frame}")
+        require(split == ("train" if frame < 987.4 * 60 else "val"), f"Split {frame}")
+        require(1 <= fragments <= 8, f"Fragments {frame}")
+        used.add(frame)
+        totals[split] += fragments
+    require(totals == {"train": 2242, "val": 773}, "Training and validation fragments")
+
+    expected = {"A": (["A02", "A10", "A17", "A19"], 13, 11),
+                "B": (["B01", "B05", "B10"], 9, 12)}
+    for group, records in samples.items():
+        excluded = [r["id"] for r in records if int(r["frame"]) in used]
+        kept = [r for r in records if int(r["frame"]) not in used]
+        ids, before, after = expected[group]
+        require(excluded == ids, f"Shared frames in {group}")
+        print(group, "excluded samples:", *excluded)
+        for model, count in (("yolo26m", before), ("adapted", after)):
+            result = hits([float(r[model]) for r in kept])
+            require(result[0] == count, f"Hits without shared frames in {group} for {model}")
+            print(group, model, "hits at 0.25 / 0.10:", result, "out of", len(kept))
+
+
 def training_metrics():
     rows = read_rows("epochs.csv")
     require([int(r["epoch"]) for r in rows] == list(range(1, 41)), "Epochs")
@@ -111,7 +139,7 @@ def training_metrics():
 
 
 def event_counts():
-    print("III. Mode | crossings | outside | observations | frames per second")
+    print("III. Mode | crossings | outside | track entries incl. repeats | frames per second")
     base, ensemble = read_rows("events.csv")
     require(base["mode"] == "yolo26m" and ensemble["mode"] == "ensemble", "Event modes")
     require(int(base["frames"]) == int(ensemble["frames"]) > 0, "Frame counts")
@@ -119,7 +147,7 @@ def event_counts():
         require(0 <= int(row["outside"]) <= int(row["crossings"]), row["mode"])
         fps = int(row["frames"]) / float(row["seconds"])
         print(row["mode"], row["crossings"], row["outside"], row["observations"], f"{fps:.1f}")
-    change("Observations", int(ensemble["observations"]), int(base["observations"]))
+    change("Track entries including repeats", int(ensemble["observations"]), int(base["observations"]))
     change("Frames per second", int(ensemble["frames"]) / float(ensemble["seconds"]),
            int(base["frames"]) / float(base["seconds"]))
 
@@ -133,6 +161,7 @@ if __name__ == "__main__":
     groups = check_controls()
     scale_test(groups["A"])
     comparisons(groups)
+    compare_without_shared_frames(groups)
     training_metrics()
     event_counts()
     pose_cost()
