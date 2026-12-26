@@ -16,7 +16,7 @@ example:
 # Keep relative paths to the figures and control crops in the Overleaf zip.
 dist:
 	"$(PYTHON)" -c "from pathlib import Path; Path('dist').mkdir(exist_ok=True)"
-	"$(PYTHON)" -m zipfile -c dist/misis-article.zip article.tex misisarticle.cls LICENSE figures data README.md analyze.py extra.py rerun.py
+	"$(PYTHON)" -m zipfile -c dist/misis-article.zip article.tex misisarticle.cls LICENSE figures data README.md analyze.py extra.py rerun.py reference.py
 
 clean:
 	rm -rf build example/build dist

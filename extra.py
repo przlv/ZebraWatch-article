@@ -18,30 +18,22 @@ def require(ok, label):
         raise ValueError(label)
 
 
-def centres(points):
-    """Match mutually closest centres in the same frame and discard overlapping squares."""
-
-    def distance(a, b):
-        return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
-
-    def nearest(p, others):
-        ds = [distance(p, t) for t in others]
-        if ds and min(ds) <= 15 and ds.count(min(ds)) == 1:
-            return others[ds.index(min(ds))]
-        return None
-
-    a, b = points["one"], points["two"]
-    both = []
-    for p in a:
-        q = nearest(p, b)
-        if q is not None and nearest(q, a) == p:
-            both.append(((p[0] + q[0]) / 2, (p[1] + q[1]) / 2))
-    clean = [
-        p
-        for i, p in enumerate(both)
-        if all(i == j or distance(p, q) >= 60 for j, q in enumerate(both))
+def centres(detections):
+    """Select reference centres once, independently of the test mode and its cutoff."""
+    selected = [
+        (x, y)
+        for x, y, p in detections
+        if p >= 0.25 and 480 <= x < 1440 and 270 <= y < 810
     ]
-    return both, sorted(clean)
+    isolated = [
+        (x, y)
+        for i, (x, y) in enumerate(selected)
+        if all(
+            i == j or max(abs(x - u), abs(y - v)) >= 60
+            for j, (u, v) in enumerate(selected)
+        )
+    ]
+    return selected, isolated
 
 
 def score(boxes, x, y, margin):
@@ -51,11 +43,11 @@ def score(boxes, x, y, margin):
     )
 
 
-def load_boxes(rows):
+def load_boxes(rows, modes=MODES):
     boxes = defaultdict(list)
     for r in rows:
         mode = r["mode"]
-        require(mode in MODES, mode)
+        require(mode in modes, mode)
         key = (r["scene"], int(r["frame"]), mode)
         target = boxes[key]
         if r["score"]:
@@ -92,14 +84,8 @@ def match(points, boxes, threshold, radius):
 
 def evaluate():
     boxes = load_boxes(read("repeat.csv"))
-    marks = defaultdict(lambda: {"one": [], "two": []})
-    for r in read("marks.csv"):
-        key = r["scene"], int(r["frame"])
-        points = marks[key][r["pass"]]
-        if r["x"]:
-            x, y = int(r["x"]), int(r["y"])
-            require(480 <= x < 1440 and 270 <= y < 810 and (x, y) not in points, key)
-            points.append((x, y))
+    reference = load_boxes(read("reference.csv"), ("yolo26x",))
+    marks = {(s, f): values for (s, f, _), values in reference.items()}
     controls = read("controls.csv")
     frames = [t * 60 for t in range(30, 1171, 60)]
     require(set(marks) == {(s, f) for s in "CD" for f in frames}, "40 fixed frames")
@@ -108,27 +94,25 @@ def evaluate():
     result = {}
     all_counts = {}
     for s in "CD":
-        for v in ("one", "two"):
-            print(s, v, sum(len(marks[s, f][v]) for f in frames))
         regions = []
-        matched = 0
+        count = 0
         squares = {}
         for f in frames:
-            both, usable = centres(marks[s, f])
-            squares[f] = both
-            matched += len(both)
+            selected, usable = centres(marks[s, f])
+            squares[f] = selected
+            count += len(selected)
             regions.extend((f, x, y) for x, y in usable)
         print(
             s,
-            "agreed:",
-            matched,
+            "reference:",
+            count,
             "isolated:",
             len(regions),
             "represented frames:",
             len({r[0] for r in regions}),
         )
         require(
-            (matched, len(regions)) == {"C": (57, 19), "D": (49, 17)}[s],
+            (count, len(regions)) == {"C": (87, 26), "D": (67, 26)}[s],
             "square counts",
         )
         for t in (0.25, 0.10):
@@ -148,6 +132,8 @@ def evaluate():
                     for m in MODES
                 ]
                 a, b, c = sets
+                if t == 0.25 and d == 30:
+                    require(c == a if s == "C" else c < a, ("isolated areas", s))
                 result[s, t, d] = tuple(map(len, sets))
                 print(
                     s,
@@ -207,18 +193,18 @@ def evaluate():
         ("A", 0.10, 30): (15, 12, 14),
         ("B", 0.25, 30): (11, 14, 14),
         ("B", 0.10, 30): (15, 16, 16),
-        ("C", 0.25, 30): (19, 9, 19),
-        ("D", 0.25, 30): (17, 14, 17),
+        ("C", 0.25, 30): (23, 13, 23),
+        ("D", 0.25, 30): (23, 18, 22),
     }
     for k, target in expected.items():
         require(result[k] == target, ("repeat or isolated", k))
     for k, target in {
-        ("C", 0.25, 30): (54, 26, 53),
-        ("D", 0.25, 30): (46, 34, 43),
-        ("C", 0.25, 20): (53, 25, 52),
-        ("D", 0.25, 20): (46, 33, 43),
-        ("C", 0.10, 30): (55, 32, 55),
-        ("D", 0.10, 30): (46, 37, 44),
+        ("C", 0.25, 30): (82, 39, 80),
+        ("D", 0.25, 30): (61, 46, 57),
+        ("C", 0.25, 20): (82, 39, 79),
+        ("D", 0.25, 20): (61, 45, 57),
+        ("C", 0.10, 30): (84, 47, 84),
+        ("D", 0.10, 30): (63, 51, 61),
     }.items():
         require(all_counts[k] == target, ("one-to-one", k))
     return result, all_counts
