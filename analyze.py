@@ -116,7 +116,7 @@ def check_inputs(samples):
     }
     for group, records in samples.items():
         counts = [hits([scores[r["id"]][column] for r in records]) for column in columns]
-        print("Separate inputs", group, dict(zip(columns, counts)))
+        print("III. Separate inputs", group, dict(zip(columns, counts)))
         require(counts == expected_hits[group], f"Single input counts in {group}")
     for row in read_rows("scale.csv"):
         column = {"full1280": "yolo26m_full", "t640@640": "yolo26m_fragments"}.get(row["mode"])
@@ -341,7 +341,7 @@ def check_tracked_regions(samples):
     reduced = {r["id"] for r in samples["B"] if r["frame"] not in used}
     video = {r["id"] for r in controls.values()}
     require(len(video & reduced) == 11, "Overlap of B subsets")
-    print("B01-B14 at 0.10, separate frames:", len(video - still_missing), len(video),
+    print("IV. B01-B14 at 0.10, separate frames:", len(video - still_missing), len(video),
           "video:", len(base), len(joint), "common additional hit:", sorted(still_missing & (joint-base)))
     same_track = [hits_by_mode["ensemble"][k] for k in ("B01", "B06", "B11", "B14")]
     require(len(set.intersection(*same_track)) == 1, "One track shared by four controls")
@@ -387,7 +387,7 @@ def training_metrics():
 
 
 def event_counts():
-    print("III. Mode | road occupancy episodes | outside | track entries incl. repeats | frames per second")
+    print("Supplement. Mode | road occupancy episodes | outside | track entries incl. repeats | frames per second")
     base, ensemble = read_rows("events.csv")
     require(base["mode"] == "yolo26m" and ensemble["mode"] == "ensemble", "Event modes")
     require(int(base["frames"]) == int(ensemble["frames"]) > 0, "Frame counts")
