@@ -169,6 +169,123 @@ def check_combinations(samples):
               before, "vs", after, "change", delta)
 
 
+def check_thresholds(samples):
+    """Use only the two single-model modes for which region scores were saved."""
+    for name in ("A", "B"):
+        rows = samples[name]
+        for r in rows:
+            require(all(float(r[k]) not in (0.10, 0.25)
+                        for k in ("yolo26m", "adapted", "yolo26x")), r["id"])
+        for threshold, counts in ((0.10, ((15, 12), (15, 17))), (0.22, ((14, 12), (14, 14))),
+                                  (0.25, ((14, 12), (11, 14))), (0.30, ((13, 11), (11, 14))),
+                                  (0.50, ((8, 11), (8, 13)))):
+            base, tuned = ({r["id"] for r in rows if float(r[m]) >= threshold}
+                           for m in ("yolo26m", "adapted"))
+            require((len(base), len(tuned)) == counts["AB".index(name)], (name, threshold))
+            if name == "B" and threshold in (0.10, 0.25):
+                added = {"B02", "B03"} if threshold == 0.10 else {"B14", "B15", "B17"}
+                require(tuned - base == added and base <= tuned, threshold)
+            print(name, f"at {threshold:.2f}:", len(base), "vs", len(tuned),
+                  "only before", sorted(base - tuned), "only after", sorted(tuned - base))
+    inputs = read_rows("inputs.csv")
+    full, tuned, tiles = ({r["id"] for r in inputs if r["id"].startswith("A") and float(r[col]) >= 0.25}
+                          for col in ("yolo26m_full", "adapted_full", "adapted_fragments"))
+    require(len(full) == len(tuned) == 12 and full - tuned == {"A09", "A18"}, "Full frame A")
+    require(tuned - full == {"A03", "A19"} and tuned - full <= tiles, "Complementary detections")
+
+    used = [int(r["frame"]) for r in read_rows("frame_usage.csv")]
+    distances = [min(abs(int(r["frame"]) - f) for f in used) for rows in samples.values() for r in rows]
+    other = [d for d in distances if d]
+    require(len(other) == 31 and min(other) == 6 and max(other) == 54, "Nearest frame")
+    print("Non-identical frames:", len(other), "nearest time range (s):",
+          min(other) / 60, max(other) / 60)
+
+
+def check_label_audit():
+    """Summarise measured mask coverage of each saved label, including empty tiles."""
+    audit = read_rows("label_audit.csv")
+    expected = {(r["split"], int(r["frame"])): int(r["fragments"]) for r in read_rows("frame_usage.csv")}
+    actual, seen = {}, set()
+    tracks = {"train": set(), "val": set()}
+    for kind, counts in (("train", (2242, 1888, 56, 2, 1, 73, 52, 7)),
+                         ("val", (773, 689, 10, 2, 0, 16, 2, 0))):
+        rows = [r for r in audit if r["split"] == kind]
+        extra, total, altered = [], [], 0
+        for r in rows:
+            key = kind, int(r["frame"])
+            tile = key, int(r["left"]), int(r["top"])
+            require(tile not in seen and 0 <= tile[1] <= 1280 and 0 <= tile[2] <= 440, tile)
+            seen.add(tile)
+            actual[key] = actual.get(key, 0) + 1
+            added = int(r["extra_px"])
+            require(0 <= added <= 640 * 640, tile)
+            altered += int(added > 0)
+            ids = r["label_tracks"].split()
+            tracks[kind].update(ids)
+            a = list(map(float, r["extra_label_percent"].split()))
+            b = list(map(float, r["all_label_percent"].split()))
+            require(len(ids) == len(a) == len(b), tile)
+            require(all(0 <= x <= y <= 100 and (x == 0 or added) for x, y in zip(a, b)), tile)
+            extra.extend(a)
+            total.extend(b)
+        found = (len(rows), len(total), altered, sum(v > 0 for v in extra), extra.count(100),
+                 sum(v > 0 for v in total), sum(v >= 50 for v in total), total.count(100))
+        require(found == counts, (kind, found))
+        print(kind, "tiles, labels, extra masks, touched/covered by extra, touched/half/full overall:", found)
+    require(len(seen) == len(audit) and actual == expected, "Tile counts by frame")
+    common = tracks["train"] & tracks["val"]
+    require(common == {"2784", "2789"}, "Shared label tracks")
+    print("Automatic track IDs represented on both sides of the time split:", sorted(common))
+
+
+
+def check_tracked_regions(samples):
+    """Match tracked box centres to the controls within the 123-second video run."""
+    first, last = 987 * 60, 1110 * 60
+    controls = {int(r["frame"]): r for group in samples.values() for r in group
+                if first <= int(r["frame"]) <= last}
+    require(sorted(r["id"] for r in controls.values()) == [f"B{i:02}" for i in range(1, 15)],
+            "Controls in the video run")
+    require(all((frame - first) % 2 == 0 for frame in controls), "Detector update frames")
+    modes = ("yolo26m", "ensemble")
+    boxes = {(mode, f): {} for mode in modes for f in controls}
+    empty = set()
+    fields = ("x", "y", "width", "height")
+    for row in read_rows("tracked_regions.csv"):
+        key = row["mode"], int(row["mot_frame"]) - 1  # MOT numbers frames from 1
+        require(key in boxes and key not in empty, key)
+        if not row["track"]:
+            require(not boxes[key] and all(row[k] == "" for k in fields), key)
+            empty.add(key)  # No tracks anywhere in this frame
+            continue
+        track = int(row["track"])
+        require(track > 0 and track not in boxes[key], key)
+        x, y, w, h = (float(row[k]) for k in fields)
+        require(0 <= x < x + w <= 1920 and 0 <= y < y + h <= 1080, key)
+        boxes[key][track] = (x + w / 2, y + h / 2)
+
+    require(all(v or k in empty for k, v in boxes.items()), "Missing video frames")
+    for mode, count in zip(modes, (60, 65)):
+        require(sum(len(boxes[mode, f]) for f in controls) == count, mode)
+    for margin in (0, 10, 20, 30):
+        hits_by_mode = {mode: {} for mode in modes}
+        for (mode, frame), tracks in boxes.items():
+            r = controls[frame]
+            x, y, w, h = (int(r[k]) for k in fields)
+            found = {track for track, (cx, cy) in tracks.items()
+                     if x - margin < cx < x + w + margin and y - margin < cy < y + h + margin}
+            if found:
+                hits_by_mode[mode][r["id"]] = found
+        base, joint = (set(hits_by_mode[m]) for m in modes)
+        expected = {"B04", "B14"} if margin == 0 else {"B03", "B04", "B14"}
+        require(len(base) == (6 if margin == 0 else 9) and base <= joint
+                and joint - base == expected, f"Tracked regions at {margin} px")
+        print(f"Tracked regions at {margin} px, out of {len(controls)}:",
+              len(base), "vs", len(joint), "added:", *sorted(joint - base))
+    for mode, by_region in hits_by_mode.items():
+        print(mode, "track IDs at 30 px:", {k: sorted(v) for k, v in by_region.items()})
+
+
 def compare_without_shared_frames(samples):
     """Exclude a whole frame even if only a different part of it was used."""
     used = set()
@@ -232,6 +349,9 @@ if __name__ == "__main__":
     check_inputs(groups)
     check_combinations(groups)
     compare_without_shared_frames(groups)
+    check_thresholds(groups)
+    check_label_audit()
+    check_tracked_regions(groups)
     training_metrics()
     event_counts()
     pose_cost()
