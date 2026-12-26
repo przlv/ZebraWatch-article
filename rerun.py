@@ -105,7 +105,13 @@ def main():
             for fid, image, tiles in video_frames(path, frames):
                 full = [predict(m, [image], 1280, [(0, 0)]) for m in models]
                 pieces = [predict(m, tiles, 640, OFFSETS) for m in models]
-                for mode, i, j in [("base", 0, 0), ("tuned", 1, 1), ("joint", 1, 0)]:
+                # Keep detections fixed and change only which version supplies each input.
+                for mode, i, j in [
+                    ("base", 0, 0),
+                    ("tuned", 1, 1),
+                    ("joint", 1, 0),
+                    ("reverse", 0, 1),
+                ]:
                     write_boxes(write, label, fid, mode, merge(pieces[i] + full[j]))
                 print(label, fid, "complete", flush=True)
                 f.flush()

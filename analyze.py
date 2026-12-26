@@ -341,7 +341,7 @@ def check_tracked_regions(samples):
     reduced = {r["id"] for r in samples["B"] if r["frame"] not in used}
     video = {r["id"] for r in controls.values()}
     require(len(video & reduced) == 11, "Overlap of B subsets")
-    print("IV. B01-B14 at 0.10, separate frames:", len(video - still_missing), len(video),
+    print("V. B01-B14 at 0.10, separate frames:", len(video - still_missing), len(video),
           "video:", len(base), len(joint), "common additional hit:", sorted(still_missing & (joint-base)))
     same_track = [hits_by_mode["ensemble"][k] for k in ("B01", "B06", "B11", "B14")]
     require(len(set.intersection(*same_track)) == 1, "One track shared by four controls")

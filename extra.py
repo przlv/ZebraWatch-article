@@ -5,7 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "data"
-MODES = ("base", "tuned", "joint")
+MODES = ("base", "tuned", "joint", "reverse")
 
 
 def read(name, data=DATA):
@@ -82,7 +82,25 @@ def match(points, boxes, threshold, radius):
     return sum(place(i, set()) for i in range(len(points)))
 
 
+def region_scores(rows, boxes, margin):
+    scores = {}
+    for r in rows:
+        x, y, w, h = [int(r[k]) for k in ("x", "y", "width", "height")]
+        for m in MODES:
+            scores[r["id"], m] = max(
+                (
+                    v
+                    for bx, by, v in boxes["AB", int(r["frame"]), m]
+                    if x - margin < bx < x + w + margin
+                    and y - margin < by < y + h + margin
+                ),
+                default=0.0,
+            )
+    return scores
+
+
 def evaluate():
+    print("Order of modes:", MODES)
     boxes = load_boxes(read("repeat.csv"))
     reference = load_boxes(read("reference.csv"), ("yolo26x",))
     marks = {(s, f): values for (s, f, _), values in reference.items()}
@@ -117,10 +135,29 @@ def evaluate():
         )
         for t in (0.25, 0.10):
             for d in (30, 20, 10):
-                total = tuple(
-                    sum(match(squares[f], boxes[s, f, m], t, d) for f in frames)
-                    for m in MODES
-                )
+                per_frame = {
+                    f: tuple(match(squares[f], boxes[s, f, m], t, d) for m in MODES)
+                    for f in frames
+                }
+                total = tuple(map(sum, zip(*per_frame.values())))
+                if t == 0.25 and d == 30:
+                    changes = {
+                        f // 60: a - c
+                        for f, (a, _, c, _) in per_frame.items()
+                        if a != c
+                    }
+                    require(
+                        changes
+                        == {"C": {870: 2}, "D": {90: 1, 510: 1, 930: 1, 1050: 1}}[s],
+                        ("base minus joint by time (s)", s),
+                    )
+                    print(
+                        s,
+                        "base minus joint by time (s):",
+                        changes,
+                        "frames with reference regions:",
+                        sum(bool(v) for v in squares.values()),
+                    )
                 all_counts[s, t, d] = total
                 print(s, t, d, "all, without reusing boxes:", total)
                 sets = [
@@ -131,7 +168,7 @@ def evaluate():
                     }
                     for m in MODES
                 ]
-                a, b, c = sets
+                a, b, c, _ = sets
                 if t == 0.25 and d == 30:
                     require(c == a if s == "C" else c < a, ("isolated areas", s))
                 result[s, t, d] = tuple(map(len, sets))
@@ -148,21 +185,76 @@ def evaluate():
                     len(a - c),
                     len(c - a),
                 )
+    used = {int(r["frame"]) for r in read("frame_usage.csv")}
     for group in "AB":
         rows = [r for r in controls if r["id"][0] == group]
+        for margin in (0, 10, 20, 30):
+            scores = region_scores(rows, boxes, margin)
+            marked = [
+                {r["id"] for r in rows if scores[r["id"], m] >= 0.25} for m in MODES
+            ]
+            counts = tuple(map(len, marked))
+            if group == "A":
+                totals, extra = {
+                    0: ((9, 8, 9, 9), set()),
+                    10: ((12, 10, 12, 11), {"A20"}),
+                    20: ((14, 11, 14, 12), {"A09", "A20"}),
+                    30: ((14, 11, 14, 12), {"A09", "A20"}),
+                }[margin]
+            else:
+                totals = (8, 11, 11, 10) if margin == 0 else (11, 14, 14, 13)
+                extra = {"B14"}
+            require(counts == totals, ("area margins", group, margin))
+            require(
+                marked[2] >= marked[3] and marked[2] - marked[3] == extra,
+                ("joint vs reverse", group, margin),
+            )
+            print(
+                group,
+                "0.25 margin",
+                margin,
+                counts,
+                "joint only vs reverse:",
+                sorted(extra),
+            )
+        scores = region_scores(rows, boxes, 30)
+        for (area, m), target in {
+            ("A20", "joint"): 0.273,
+            ("A20", "reverse"): 0.248,
+            ("A20", "tuned"): 0.245,
+            ("B02", "tuned"): 0.098,
+        }.items():
+            if area.startswith(group):
+                value = scores[area, m]
+                require(round(value, 3) == target, ("reported confidence", area, m))
+                print("Score", area, m, value)
         for p in (0.25, 0.10):
-            picked = []
-            for m in MODES:
-                ids = set()
-                for r in rows:
-                    x, y, w, h = [int(r[k]) for k in ("x", "y", "width", "height")]
-                    if any(
-                        x - 30 < bx < x + w + 30 and y - 30 < by < y + h + 30 and v >= p
-                        for bx, by, v in boxes["AB", int(r["frame"]), m]
-                    ):
-                        ids.add(r["id"])
-                picked.append(ids)
-            a, b, c = picked
+            picked = [{r["id"] for r in rows if scores[r["id"], m] >= p} for m in MODES]
+            rounded = [
+                {r["id"] for r in rows if round(scores[r["id"], m], 2) >= p}
+                for m in MODES
+            ]
+            gained = {
+                m: sorted(q - r) for m, q, r in zip(MODES, rounded, picked) if q != r
+            }
+            expected_rounding = {
+                ("A", 0.25): {"tuned": ["A20"], "reverse": ["A20"]},
+                ("B", 0.10): {"tuned": ["B02"], "joint": ["B02"]},
+            }
+            require(
+                all(r <= q for q, r in zip(rounded, picked))
+                and gained == expected_rounding.get((group, p), {}),
+                ("rounding", group, p),
+            )
+            print(
+                group,
+                p,
+                "after rounding to hundredths:",
+                tuple(map(len, rounded)),
+                "added:",
+                gained,
+            )
+            a, b, c, reverse = picked
             result[group, p, 30] = tuple(map(len, picked))
             print(
                 group,
@@ -177,8 +269,51 @@ def evaluate():
                 sorted(b - c),
                 "+",
                 sorted(c - b),
+                "joint only vs reverse",
+                sorted(c - reverse),
+                "reverse only vs joint",
+                sorted(reverse - c),
+            )
+            expected_diff = {
+                ("A", 0.25): ({"A09", "A20"}, set()),
+                ("B", 0.25): ({"B14"}, set()),
+                ("A", 0.10): (set(), {"A10"}),
+                ("B", 0.10): ({"B03"}, set()),
+            }
+            require(
+                (c - reverse, reverse - c) == expected_diff[group, p],
+                ("swapped models", group, p),
             )
             if p == 0.25:
+                changed = {
+                    r["id"]
+                    for r in rows
+                    if (float(r["yolo26m"]) >= p) != (float(r["adapted"]) >= p)
+                }
+                expected_changes = {"A": {"A09", "A18"}, "B": {"B14", "B15", "B17"}}
+                require(
+                    changed == expected_changes[group], ("first run changes", group)
+                )
+                require(
+                    changed <= c
+                    and changed - reverse == {"A": {"A09"}, "B": {"B14"}}[group],
+                    ("retained changes", group),
+                )
+                print(
+                    group,
+                    "areas changed in first run:",
+                    sorted(changed),
+                    "joint / reverse hits:",
+                    len(changed & c),
+                    len(changed & reverse),
+                )
+                excluded = {r["id"] for r in rows if int(r["frame"]) in used}
+                held = tuple(len(ids - excluded) for ids in picked)
+                require(
+                    held == {"A": (13, 10, 13, 11), "B": (9, 12, 12, 11)}[group],
+                    ("excluding shared frames", group),
+                )
+                print(group, "CPU without shared frames:", held)
                 require(c == (a if group == "A" else b), ("matched sets", group))
             for col, q in zip(("yolo26m", "adapted"), (a, b)):
                 diff = q ^ {r["id"] for r in rows if float(r[col]) >= p}
@@ -189,22 +324,22 @@ def evaluate():
                 require(diff == expected.get((col, group, p), set()), (col, group, p))
                 print("difference vs original", col, sorted(diff))
     expected = {
-        ("A", 0.25, 30): (14, 11, 14),
-        ("A", 0.10, 30): (15, 12, 14),
-        ("B", 0.25, 30): (11, 14, 14),
-        ("B", 0.10, 30): (15, 16, 16),
-        ("C", 0.25, 30): (23, 13, 23),
-        ("D", 0.25, 30): (23, 18, 22),
+        ("A", 0.25, 30): (14, 11, 14, 12),
+        ("A", 0.10, 30): (15, 12, 14, 15),
+        ("B", 0.25, 30): (11, 14, 14, 13),
+        ("B", 0.10, 30): (15, 16, 16, 15),
+        ("C", 0.25, 30): (23, 13, 23, 23),
+        ("D", 0.25, 30): (23, 18, 22, 21),
     }
     for k, target in expected.items():
         require(result[k] == target, ("repeat or isolated", k))
     for k, target in {
-        ("C", 0.25, 30): (82, 39, 80),
-        ("D", 0.25, 30): (61, 46, 57),
-        ("C", 0.25, 20): (82, 39, 79),
-        ("D", 0.25, 20): (61, 45, 57),
-        ("C", 0.10, 30): (84, 47, 84),
-        ("D", 0.10, 30): (63, 51, 61),
+        ("C", 0.25, 30): (82, 39, 80, 81),
+        ("D", 0.25, 30): (61, 46, 57, 58),
+        ("C", 0.25, 20): (82, 39, 79, 81),
+        ("D", 0.25, 20): (61, 45, 57, 57),
+        ("C", 0.10, 30): (84, 47, 84, 82),
+        ("D", 0.10, 30): (63, 51, 61, 62),
     }.items():
         require(all_counts[k] == target, ("one-to-one", k))
     return result, all_counts
