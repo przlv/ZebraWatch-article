@@ -116,6 +116,7 @@ def check_inputs(samples):
     }
     for group, records in samples.items():
         counts = [hits([scores[r["id"]][column] for r in records]) for column in columns]
+        print("Separate inputs", group, dict(zip(columns, counts)))
         require(counts == expected_hits[group], f"Single input counts in {group}")
     for row in read_rows("scale.csv"):
         column = {"full1280": "yolo26m_full", "t640@640": "yolo26m_fragments"}.get(row["mode"])
@@ -211,6 +212,43 @@ def check_thresholds(samples):
           min(other) / 60, max(other) / 60)
 
 
+def sensitivity(samples):
+    """Report differences on the complete grid, using saved two-decimal scores only."""
+    excluded = {r["frame"] for r in read_rows("frame_usage.csv")}
+    for name in "AB":
+        rows = samples[name]
+        sets = {
+            "all": rows,
+            "without shared frames": [r for r in rows if r["frame"] not in excluded],
+        }
+        for kind, subset in sets.items():
+            less, same, more = [], [], []
+            for p in range(10, 51):
+                base, tuned = ({r["id"] for r in subset if float(r[m]) >= p / 100}
+                               for m in ("yolo26m", "adapted"))
+                target = less if len(tuned) < len(base) else more if len(tuned) > len(base) else same
+                target.append(p)
+                if name == "B" and kind == "all" and p in (21, 22):
+                    require(base == tuned and len(base) == 14, (name, p))
+            print(name, kind, "thresholds in hundredths, less/equal/more:", less, same, more)
+            expected = {
+                ("A", "all"): (list(range(10, 42)), list(range(42, 49)), [49, 50]),
+                ("B", "all"): ([], [21, 22], list(range(10, 21)) + list(range(23, 51))),
+                ("A", "without shared frames"): (list(range(10, 49)), [49], [50]),
+                ("B", "without shared frames"): ([], list(range(16, 23)), list(range(10, 16)) + list(range(23, 51))),
+            }
+            require((less, same, more) == expected[name, kind], (name, kind))
+        # Descriptive, post hoc check of the rightmost sixth of a 1920-pixel frame.
+        right = {r["id"] for r in rows if int(r["x"]) >= 1600}
+        require(right == ({"A09", "A10", "A18"} if name == "A" else set()), name)
+        require(all(int(r["x"]) + int(r["width"]) <= 1600 for r in rows if r["id"] not in right), name)
+        if name == "A":
+            for p, expected in ((0.10, right), (0.25, {"A09", "A18"})):
+                base, tuned = ({r["id"] for r in rows if float(r[m]) >= p} for m in ("yolo26m", "adapted"))
+                require(base - tuned == expected and not tuned - base, ("edge", p))
+                print("A", p, "lost at right:", sorted(expected), "other 18 unchanged:", len(base - right))
+
+
 def check_label_audit():
     """Summarise measured mask coverage of each saved label, including empty tiles."""
     audit = read_rows("label_audit.csv")
@@ -292,6 +330,19 @@ def check_tracked_regions(samples):
                 and joint - base == expected, f"Tracked regions at {margin} px")
         print(f"Tracked regions at {margin} px, out of {len(controls)}:",
               len(base), "vs", len(joint), "added:", *sorted(joint - base))
+    # All B controls were hits in the joint still-image test. Only for this
+    # saturated count can we infer a subset without a per-region joint log.
+    summary = next(r for r in read_rows("models.csv") if r["sample"] == "B" and r["model"] == "ensemble")
+    require(int(summary["hits10"]) == len(samples["B"]), "Joint stills must cover all B at 0.10")
+    still_missing = {r["id"] for r in controls.values() if float(r["yolo26m"]) < 0.10}
+    require(still_missing == {"B02", "B03"}, "Additional still-frame hits")
+    require(still_missing & (joint - base) == {"B03"}, "Shared extra hit")
+    used = {r["frame"] for r in read_rows("frame_usage.csv")}
+    reduced = {r["id"] for r in samples["B"] if r["frame"] not in used}
+    video = {r["id"] for r in controls.values()}
+    require(len(video & reduced) == 11, "Overlap of B subsets")
+    print("B01-B14 at 0.10, separate frames:", len(video - still_missing), len(video),
+          "video:", len(base), len(joint), "common additional hit:", sorted(still_missing & (joint-base)))
     same_track = [hits_by_mode["ensemble"][k] for k in ("B01", "B06", "B11", "B14")]
     require(len(set.intersection(*same_track)) == 1, "One track shared by four controls")
     for mode, by_region in hits_by_mode.items():
@@ -362,6 +413,7 @@ if __name__ == "__main__":
     check_combinations(groups)
     compare_without_shared_frames(groups)
     check_thresholds(groups)
+    sensitivity(groups)
     check_label_audit()
     check_tracked_regions(groups)
     training_metrics()
